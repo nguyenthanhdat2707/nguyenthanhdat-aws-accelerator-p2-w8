@@ -1,0 +1,58 @@
+- name: Create frontend render directory
+  ansible.builtin.file:
+    path: "{{ frontend_root }}"
+    state: directory
+    mode: "0755"
+
+- name: Wait for ingress-nginx NLB DNS name
+  ansible.builtin.shell: kubectl -n ingress-nginx get svc ingress-nginx-controller -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'
+  args:
+    executable: /bin/bash
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  register: nlb_dns
+  changed_when: false
+  until: nlb_dns.stdout | trim | length > 0
+  retries: 90
+  delay: 10
+
+- name: Copy frontend HTML
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../frontend/index.html"
+    dest: "{{ frontend_root }}/index.html"
+    mode: "0644"
+
+- name: Copy frontend CSS
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../frontend/style.css"
+    dest: "{{ frontend_root }}/style.css"
+    mode: "0644"
+
+- name: Render frontend JavaScript with NLB URL
+  ansible.builtin.template:
+    src: "{{ playbook_dir }}/../frontend/app.js.tpl"
+    dest: "{{ frontend_root }}/app.js"
+    mode: "0644"
+  vars:
+    api_base_url: "http://{{ nlb_dns.stdout | trim }}"
+
+- name: Upload frontend to S3 static website bucket
+  ansible.builtin.command: aws s3 sync {{ frontend_root }}/ s3://{{ s3_bucket }}/ --delete
+  environment:
+    AWS_REGION: "{{ aws_region }}"
+
+- name: Ensure Terraform generated directory exists locally
+  ansible.builtin.file:
+    path: "{{ terraform_dir }}/.generated"
+    state: directory
+    mode: "0755"
+  delegate_to: localhost
+  become: false
+
+- name: Write NLB DNS name for Terraform outputs
+  ansible.builtin.copy:
+    dest: "{{ terraform_dir }}/.generated/nlb_dns_name.txt"
+    content: "{{ nlb_dns.stdout | trim }}\n"
+    mode: "0644"
+  delegate_to: localhost
+  become: false

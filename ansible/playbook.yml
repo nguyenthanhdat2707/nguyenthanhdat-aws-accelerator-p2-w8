@@ -1,0 +1,25 @@
+- name: Prepare Kubernetes nodes
+  hosts: k8s_nodes
+  become: true
+  gather_facts: false
+  any_errors_fatal: true
+  pre_tasks:
+    - name: Wait until SSH is ready
+      ansible.builtin.wait_for_connection:
+        timeout: 600
+        sleep: 5
+    - name: Gather facts after SSH is ready
+      ansible.builtin.setup:
+  roles:
+    - common
+    - kubeadm
+
+- name: Deploy controllers, backend apps, and frontend
+  hosts: control_plane
+  become: true
+  gather_facts: false
+  roles:
+    - aws_lbc
+    - ingress_nginx
+    - apps
+    - frontend

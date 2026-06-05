@@ -1,0 +1,18 @@
+controller:
+  replicaCount: 1
+  ingressClass: nginx
+  ingressClassResource:
+    name: nginx
+    enabled: true
+    default: true
+  service:
+    type: LoadBalancer
+    externalTrafficPolicy: Cluster
+    annotations:
+      service.beta.kubernetes.io/aws-load-balancer-type: external
+      service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: instance
+      service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+      service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol: TCP
+      service.beta.kubernetes.io/aws-load-balancer-healthcheck-port: traffic-port
+      service.beta.kubernetes.io/aws-load-balancer-manage-backend-security-group-rules: "false"
+      service.beta.kubernetes.io/aws-load-balancer-additional-resource-tags: Project=mini-book-hub,Lab=xbrain-w8

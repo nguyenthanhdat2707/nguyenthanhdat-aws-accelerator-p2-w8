@@ -1,0 +1,128 @@
+- name: Create apt keyring directory
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: "0755"
+
+- name: Download Kubernetes apt repository key
+  ansible.builtin.get_url:
+    url: "https://pkgs.k8s.io/core:/stable:/{{ kubernetes_minor_version }}/deb/Release.key"
+    dest: /etc/apt/keyrings/kubernetes-release.key
+    mode: "0644"
+
+- name: Dearmor Kubernetes apt repository key
+  ansible.builtin.command: gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg /etc/apt/keyrings/kubernetes-release.key
+  args:
+    creates: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+
+- name: Add Kubernetes apt repository
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/kubernetes.list
+    mode: "0644"
+    content: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/{{ kubernetes_minor_version }}/deb/ /\n"
+
+- name: Install kubeadm, kubelet, and kubectl
+  ansible.builtin.apt:
+    name:
+      - kubelet
+      - kubeadm
+      - kubectl
+    state: present
+    update_cache: true
+
+- name: Hold Kubernetes package versions
+  ansible.builtin.command: apt-mark hold kubelet kubeadm kubectl
+  changed_when: false
+
+- name: Configure kubelet node IP
+  ansible.builtin.copy:
+    dest: /etc/default/kubelet
+    mode: "0644"
+    content: "KUBELET_EXTRA_ARGS=--node-ip={{ private_ip }}\n"
+
+- name: Enable kubelet
+  ansible.builtin.systemd:
+    name: kubelet
+    enabled: true
+    daemon_reload: true
+
+- name: Check whether the control-plane is initialized
+  ansible.builtin.stat:
+    path: /etc/kubernetes/admin.conf
+  register: kubeadm_admin_conf
+  when: inventory_hostname in groups["control_plane"]
+
+- name: Initialize Kubernetes control-plane
+  ansible.builtin.command: >
+    kubeadm init
+    --apiserver-advertise-address {{ private_ip }}
+    --pod-network-cidr {{ pod_network_cidr }}
+  when:
+    - inventory_hostname in groups["control_plane"]
+    - not kubeadm_admin_conf.stat.exists
+
+- name: Create kubeconfig directory for SSH user
+  ansible.builtin.file:
+    path: "/home/{{ ansible_user }}/.kube"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: "0755"
+  when: inventory_hostname in groups["control_plane"]
+
+- name: Copy kubeconfig for SSH user
+  ansible.builtin.copy:
+    src: /etc/kubernetes/admin.conf
+    dest: "/home/{{ ansible_user }}/.kube/config"
+    remote_src: true
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: "0600"
+  when: inventory_hostname in groups["control_plane"]
+
+- name: Install Flannel CNI
+  ansible.builtin.command: kubectl apply -f {{ flannel_manifest_url }}
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  register: flannel_apply
+  changed_when: "'created' in flannel_apply.stdout or 'configured' in flannel_apply.stdout"
+  when: inventory_hostname in groups["control_plane"]
+
+- name: Create kubeadm join command
+  ansible.builtin.command: kubeadm token create --print-join-command
+  register: kubeadm_join_command
+  changed_when: false
+  when: inventory_hostname == groups["control_plane"][0]
+
+- name: Check whether worker already joined
+  ansible.builtin.stat:
+    path: /etc/kubernetes/kubelet.conf
+  register: kubelet_conf
+  when: inventory_hostname in groups["workers"]
+
+- name: Join worker node
+  ansible.builtin.command: "{{ hostvars[groups['control_plane'][0]].kubeadm_join_command.stdout }}"
+  when:
+    - inventory_hostname in groups["workers"]
+    - not kubelet_conf.stat.exists
+    - hostvars[groups['control_plane'][0]].kubeadm_join_command is defined
+
+- name: Wait for all nodes to become Ready
+  ansible.builtin.command: kubectl wait --for=condition=Ready nodes --all --timeout=420s
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  changed_when: false
+  when: inventory_hostname in groups["control_plane"]
+
+- name: Set AWS providerID on Kubernetes nodes
+  ansible.builtin.command: >
+    kubectl patch node {{ item }}
+    --type merge
+    -p '{"spec":{"providerID":"aws:///{{ hostvars[item].availability_zone }}/{{ hostvars[item].instance_id }}"}}'
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  loop: "{{ groups['k8s_nodes'] }}"
+  when:
+    - inventory_hostname in groups["control_plane"]
+    - hostvars[item].instance_id is defined
+    - hostvars[item].availability_zone is defined

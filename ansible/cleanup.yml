@@ -1,0 +1,40 @@
+- name: Clean Kubernetes-managed AWS resources before Terraform destroy
+  hosts: control_plane
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Read NLB DNS name recorded during apply
+      ansible.builtin.set_fact:
+        recorded_nlb_dns: "{{ lookup('file', terraform_dir + '/.generated/nlb_dns_name.txt', errors='ignore') | trim }}"
+
+    - name: Delete frontend app namespace
+      ansible.builtin.command: kubectl delete namespace mini-book-hub --ignore-not-found=true
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      changed_when: true
+      failed_when: false
+
+    - name: Delete ingress-nginx LoadBalancer Service
+      ansible.builtin.command: kubectl -n ingress-nginx delete service ingress-nginx-controller --ignore-not-found=true
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      changed_when: true
+      failed_when: false
+
+    - name: Wait for AWS NLB deletion when DNS is known
+      ansible.builtin.shell: |
+        aws elbv2 describe-load-balancers \
+          --region {{ aws_region }} \
+          --query "LoadBalancers[?DNSName=='{{ recorded_nlb_dns }}'].DNSName | [0]" \
+          --output text
+      args:
+        executable: /bin/bash
+      register: nlb_lookup
+      changed_when: false
+      failed_when: false
+      until: nlb_lookup.stdout in ["", "None"]
+      retries: 60
+      delay: 10
+      when: recorded_nlb_dns | length > 0
+      delegate_to: localhost
+      become: false

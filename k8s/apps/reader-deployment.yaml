@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: reader-service
+  namespace: mini-book-hub
+  labels:
+    app: reader-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: reader-service
+  template:
+    metadata:
+      labels:
+        app: reader-service
+    spec:
+      containers:
+        - name: reader-service
+          image: "{{ registry_host }}/reader-service:{{ backend_image_tag }}"
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 3000
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"

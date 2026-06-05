@@ -1,0 +1,108 @@
+- name: Install Docker for local image builds
+  ansible.builtin.apt:
+    name: docker.io
+    state: present
+    update_cache: true
+
+- name: Create Docker config directory
+  ansible.builtin.file:
+    path: /etc/docker
+    state: directory
+    mode: "0755"
+
+- name: Trust the local registry for Docker pushes
+  ansible.builtin.copy:
+    dest: /etc/docker/daemon.json
+    mode: "0644"
+    content: |
+      {
+        "insecure-registries": ["{{ registry_host }}"]
+      }
+
+- name: Restart and enable Docker
+  ansible.builtin.systemd:
+    name: docker
+    enabled: true
+    state: restarted
+
+- name: Check whether local registry is running
+  ansible.builtin.shell: docker ps --format '{{ "{{.Names}}" }}' | grep -Fx registry
+  register: registry_status
+  changed_when: false
+  failed_when: false
+
+- name: Start local registry on the control-plane
+  ansible.builtin.command: docker run -d --restart=always -p 5000:5000 --name registry registry:2
+  when: registry_status.rc != 0
+
+- name: Create app workspace
+  ansible.builtin.file:
+    path: "{{ app_root }}/{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - backend
+    - manifests/apps
+    - manifests/hpa
+
+- name: Copy backend source to control-plane
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../backend/"
+    dest: "{{ app_root }}/backend/"
+    mode: preserve
+
+- name: Build backend images
+  ansible.builtin.command: docker build -t {{ registry_host }}/{{ item }}:{{ backend_image_tag }} {{ app_root }}/backend/{{ item }}
+  loop: "{{ backend_services }}"
+
+- name: Push backend images to local registry
+  ansible.builtin.command: docker push {{ registry_host }}/{{ item }}:{{ backend_image_tag }}
+  loop: "{{ backend_services }}"
+
+- name: Render application manifests
+  ansible.builtin.template:
+    src: "{{ item }}"
+    dest: "{{ app_root }}/manifests/apps/{{ item | basename }}"
+    mode: "0644"
+  loop: "{{ lookup('fileglob', playbook_dir + '/../k8s/apps/*.yaml', wantlist=True) | sort }}"
+
+- name: Render HPA manifests
+  ansible.builtin.template:
+    src: "{{ item }}"
+    dest: "{{ app_root }}/manifests/hpa/{{ item | basename }}"
+    mode: "0644"
+  loop: "{{ lookup('fileglob', playbook_dir + '/../k8s/hpa/*.yaml', wantlist=True) | sort }}"
+
+- name: Apply namespace first
+  ansible.builtin.command: kubectl apply -f {{ app_root }}/manifests/apps/namespace.yaml
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  register: namespace_apply
+  changed_when: "'created' in namespace_apply.stdout or 'configured' in namespace_apply.stdout"
+
+- name: Apply application manifests
+  ansible.builtin.command: kubectl apply -f {{ app_root }}/manifests/apps
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  register: app_apply
+  changed_when: "'created' in app_apply.stdout or 'configured' in app_apply.stdout"
+
+- name: Apply optional HPA manifests
+  ansible.builtin.command: kubectl apply -f {{ app_root }}/manifests/hpa
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  register: hpa_apply
+  changed_when: "'created' in hpa_apply.stdout or 'configured' in hpa_apply.stdout"
+
+- name: Restart backend deployments to pick up rebuilt lab images
+  ansible.builtin.command: kubectl -n {{ app_namespace }} rollout restart deployment/{{ item }}
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  loop: "{{ backend_services }}"
+
+- name: Wait for backend rollouts
+  ansible.builtin.command: kubectl -n {{ app_namespace }} rollout status deployment/{{ item }} --timeout=300s
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  changed_when: false
+  loop: "{{ backend_services }}"

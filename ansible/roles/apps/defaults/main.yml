@@ -1,0 +1,6 @@
+app_namespace: mini-book-hub
+app_root: /opt/mini-book-hub
+backend_services:
+  - book-service
+  - reader-service
+  - order-service

@@ -1,0 +1,30 @@
+- name: Add ingress-nginx Helm repo
+  ansible.builtin.shell: helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx || true
+  args:
+    executable: /bin/bash
+  changed_when: false
+
+- name: Update ingress-nginx Helm repo
+  ansible.builtin.command: helm repo update ingress-nginx
+  changed_when: false
+
+- name: Render ingress-nginx Helm values
+  ansible.builtin.template:
+    src: values.yaml.j2
+    dest: /tmp/ingress-nginx-values.yaml
+    mode: "0644"
+
+- name: Install ingress-nginx with NLB annotations
+  ansible.builtin.command: >
+    helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx
+    --namespace ingress-nginx
+    --create-namespace
+    --values /tmp/ingress-nginx-values.yaml
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+
+- name: Wait for ingress-nginx rollout
+  ansible.builtin.command: kubectl -n ingress-nginx rollout status deployment/ingress-nginx-controller --timeout=360s
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+  changed_when: false
